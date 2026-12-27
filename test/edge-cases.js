@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { pool } from '../src/db.js';
+import { redis, connectRedis } from '../src/redis.js';
+await connectRedis();
 const URL = process.env.TEST_URL || 'http://localhost:3000';
 const run = Date.now();
 const post = (path, headers = {}, body) => fetch(URL + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body || {}) });
 const register = async n => {
   const r = await post('/register', {}, { email: `edge-${n}-${run}@test.com`, password: 'pass12345' });
-  assert.equal(r.status, 201); return { Authorization: `Bearer ${(await r.json()).token}` };
+  assert.equal(r.status, 201);
+  const { token, user } = await r.json();
+  await redis.set(`queue:active:${user.id}`, '1', { EX: 120 });
+  return { Authorization: `Bearer ${token}` };
 };
 try {
   const event = (await pool.query('INSERT INTO events(name) VALUES($1) RETURNING id', [`edge-${run}`])).rows[0].id;
@@ -41,4 +46,4 @@ try {
   const state = await pool.query('SELECT status FROM seats WHERE id=$1', [c]);
   assert.notEqual(state.rows[0].status, 'BOOKED'); // payment never books an expired hold
   console.log('PASS: key reuse, already-booked seat, failed payment replay and late-payment refund.');
-} finally { await pool.end(); }
+} finally { await pool.end(); await redis.quit(); }

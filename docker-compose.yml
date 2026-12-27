@@ -38,7 +38,7 @@ services:
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env before starting}
       HOLD_SECONDS: 300
-      QUEUE_REQUIRED: ${QUEUE_REQUIRED:-false}
+      QUEUE_REQUIRED: ${QUEUE_REQUIRED:-true}
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-180}
       QUEUE_CAPACITY: 20
       QUEUE_ACTIVE_SECONDS: 360

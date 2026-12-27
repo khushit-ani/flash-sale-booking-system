@@ -44,8 +44,8 @@ npm start
 | POST | `/login` | Login; returns JWT |
 | GET | `/events` | List events |
 | GET | `/events/:id/seats` | List seats and their current state |
-| POST | `/queue/join` | Join Redis FIFO waiting room |
-| GET | `/queue/status/:ticket` | Check queue position/admission |
+| POST | `/queue/join` | Join the waiting room; Bearer token required |
+| GET | `/queue/status` | Check queue position/admission |
 | POST | `/seats/:id/hold` | Hold an available seat for five minutes; Bearer token required |
 | POST | `/seats/:id/pay` | Mock payment; Bearer token and `Idempotency-Key` required |
 | GET | `/health` | Check PostgreSQL and Redis connectivity |
@@ -56,10 +56,10 @@ For payment, send `Idempotency-Key: <unique-key>`. Repeating the same request wi
 
 Redis implements a fixed-window rate limiter and a FIFO waiting room. The worker admits up to `QUEUE_CAPACITY` visitors and gives each an expiring pass. The browser automatically joins and polls the waiting room.
 
-- `QUEUE_REQUIRED=false` (default): waiting room is visible in the UI, but API access is not blocked by admission. Convenient for local load tests.
-- `QUEUE_REQUIRED=true`: seat-hold and payment endpoints require the `X-Queue-Token` header issued by the waiting room.
-
-Configure `QUEUE_CAPACITY` and `QUEUE_ACTIVE_SECONDS` in Compose/environment. The sample Compose configuration uses 20 concurrent passes with a six-minute lifetime.
+- `QUEUE_REQUIRED=true` (default): hold and payment need an admission pass tied to the logged-in user.
+- `QUEUE_REQUIRED=false`: turns the check off.
+- Each user can hold or book at most `MAX_SEATS_PER_USER` seats (default 2) per event.
+- Logged-in requests are rate limited per user, others per IP.
 
 ## Tests
 
@@ -76,7 +76,7 @@ npm run test:edge
 
 `test:load` creates 500 test users directly in PostgreSQL (so login rate limits do not distort the concurrency test) and 50 seats, sends 500 simultaneous hold requests, and verifies exactly 50 holds succeed. It then sends two simultaneous payment retries for every winner and verifies they resolve to the same booking/payment. `test:edge` checks idempotency-key reuse, attempts to pay for another user's booked seat, failed payment replay and late-payment refund behavior.
 
-The tests create uniquely named test data and do not delete it automatically. Use a disposable development database for repeated runs. `QUEUE_REQUIRED` must be `false` when running the included load tests. Set `RATE_LIMIT_MAX=1000` in the app environment for the 500-request test (the normal default is 180 requests/minute); restart the app after changing it.
+The tests work with default settings and need `REDIS_URL` if Redis is not on localhost. They leave test data behind, so use a development database.
 
 ## Deployment notes
 
@@ -84,7 +84,7 @@ The included Dockerfile and Compose file are suitable for a small single-host de
 
 1. Use managed PostgreSQL and Redis, or deploy the Compose stack on a secured VM.
 2. Set a unique, long `JWT_SECRET`; never use the development fallback.
-3. Set `QUEUE_REQUIRED=true` and tune queue capacity/rate limits to the database and server capacity.
+3. Keep `QUEUE_REQUIRED=true` and tune queue capacity/rate limits to the database and server capacity.
 4. Put the app behind HTTPS and a reverse proxy/load balancer. Configure trusted proxy handling before relying on client IP rate limits.
 5. Configure database backups, monitoring, log retention and health checks.
 6. Replace mock payment with a real payment provider's server-side order/signature/webhook flow. Never treat a browser redirect as proof of payment.

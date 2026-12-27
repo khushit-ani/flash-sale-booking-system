@@ -1,12 +1,12 @@
 const $ = id => document.getElementById(id);
 let token = localStorage.getItem('token');
-let queueToken = localStorage.getItem('queueToken');
+let payKey = null;
 let eventId = null, selectedSeat = null, holdTimer = null, holdUntil = null, authMode = 'register', queuePoll = null;
 const api = async (url, options = {}) => {
-  const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(queueToken ? { 'X-Queue-Token': queueToken } : {}), ...(options.headers || {}) };
+  const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(options.headers || {}) };
   const response = await fetch(url, { ...options, headers });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+  if (!response.ok) throw Object.assign(new Error(data.error || `Request failed (${response.status})`), { status: response.status });
   return data;
 };
 function show(id) { ['authPanel','queuePanel','bookingPanel','confirmation'].forEach(x => $(x).classList.toggle('hidden', x !== id)); }
@@ -20,24 +20,19 @@ $('authForm').onsubmit = async e => {
     token = data.token; localStorage.setItem('token', token); $('logout').classList.remove('hidden'); await enterSale();
   } catch (err) { alert(err.message); } finally { $('authSubmit').disabled = false; }
 };
-$('logout').onclick = () => { localStorage.clear(); token = queueToken = null; location.reload(); };
+$('logout').onclick = () => { localStorage.clear(); token = null; location.reload(); };
 
 async function enterSale() {
   $('logout').classList.remove('hidden');
   const events = await api('/events');
   if (!events.length) throw new Error('No event is configured in the database.');
   eventId = events[0].id; $('eventName').textContent = events[0].name;
-  if (queueToken) {
-    try { const s = await api(`/queue/status/${queueToken}`); if (s.status === 'ADMITTED') { await showSeats(); return; } } catch {}
-    queueToken = null; localStorage.removeItem('queueToken');
-  }
   await joinQueue();
 }
 async function joinQueue() {
   show('queuePanel'); $('joinQueue').classList.add('hidden');
   try {
-    const result = await api('/queue/join', { method: 'POST', body: '{}' });
-    queueToken = result.ticket; localStorage.setItem('queueToken', queueToken);
+    await api('/queue/join', { method: 'POST', body: '{}' });
     pollQueue();
   } catch (err) { $('queueMessage').textContent = err.message; $('joinQueue').classList.remove('hidden'); }
 }
@@ -45,7 +40,7 @@ async function pollQueue() {
   if (queuePoll) clearInterval(queuePoll);
   const check = async () => {
     try {
-      const status = await api(`/queue/status/${queueToken}`);
+      const status = await api('/queue/status');
       if (status.status === 'ADMITTED') { clearInterval(queuePoll); $('queueTitle').textContent = 'You’re in!'; $('queueMessage').textContent = 'Your booking window is open.'; await showSeats(); }
       else { $('queueTitle').textContent = `You’re #${status.position} in line`; $('queueMessage').textContent = 'Keep this tab open. We’ll let you in automatically.'; $('queueBar').style.width = `${Math.max(5, 100 / (status.position + 1))}%`; }
     } catch (err) { clearInterval(queuePoll); $('queueMessage').textContent = err.message; $('joinQueue').classList.remove('hidden'); }
@@ -68,7 +63,7 @@ async function refreshSeats() {
 async function holdSeat(id, label) {
   try {
     const hold = await api(`/seats/${id}/hold`, { method: 'POST', body: '{}' });
-    selectedSeat = id; holdUntil = new Date(hold.hold_until).getTime(); $('selectedLabel').textContent = label; $('payButton').disabled = false; notice('Seat held for five minutes. Complete payment before the timer ends.', true);
+    selectedSeat = id; payKey = null; holdUntil = new Date(hold.hold_until).getTime(); $('selectedLabel').textContent = label; $('payButton').disabled = false; notice('Seat held for five minutes. Complete payment before the timer ends.', true);
     if (holdTimer) clearInterval(holdTimer);
     updateClock(); holdTimer = setInterval(updateClock, 1000); await refreshSeats();
   } catch (err) { notice(err.message); await refreshSeats(); }
@@ -81,10 +76,11 @@ $('refreshSeats').onclick = refreshSeats;
 $('payButton').onclick = async () => {
   if (!selectedSeat) return;
   $('payButton').disabled = true;
+  payKey ||= crypto.randomUUID();
   try {
-    const result = await api(`/seats/${selectedSeat}/pay`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: '{}' });
-    clearInterval(holdTimer); $('confirmationText').textContent = `Seat ${result.booking.seat_id} is confirmed. Booking reference: #${result.booking.id}.`; show('confirmation');
-  } catch (err) { notice(err.message); $('payButton').disabled = false; await refreshSeats(); }
+    const result = await api(`/seats/${selectedSeat}/pay`, { method: 'POST', headers: { 'Idempotency-Key': payKey }, body: '{}' });
+    payKey = null; selectedSeat = null; clearInterval(holdTimer); $('confirmationText').textContent = `Seat ${$('selectedLabel').textContent} is confirmed. Booking reference: #${result.booking.id}.`; show('confirmation');
+  } catch (err) { if (err.status && err.status < 500) payKey = null; notice(err.message); $('payButton').disabled = false; await refreshSeats(); }
 };
 $('bookAnother').onclick = async () => { selectedSeat = null; $('selectedLabel').textContent = 'None'; $('payButton').disabled = true; await showSeats(); };
 

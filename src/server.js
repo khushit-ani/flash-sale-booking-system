@@ -11,9 +11,10 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const SECRET = process.env.JWT_SECRET;
 const HOLD_SECONDS = Number(process.env.HOLD_SECONDS || 300);
-const QUEUE_REQUIRED = process.env.QUEUE_REQUIRED === 'true';
+const QUEUE_REQUIRED = process.env.QUEUE_REQUIRED !== 'false';
 const QUEUE_CAPACITY = Number(process.env.QUEUE_CAPACITY || 20);
-const QUEUE_ACTIVE_SECONDS = Number(process.env.QUEUE_ACTIVE_SECONDS || 45);
+const QUEUE_ACTIVE_SECONDS = Number(process.env.QUEUE_ACTIVE_SECONDS || 360);
+const MAX_SEATS = Number(process.env.MAX_SEATS_PER_USER || 2);
 const AMOUNT_PAISE = Number(process.env.MOCK_PAYMENT_AMOUNT_PAISE || 9900);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -39,7 +40,9 @@ function auth(req, res, next) {
 
 // Redis fixed-window rate limiter. Separate buckets keep login limits stricter.
 const rateLimit = ({ limit = 120, windowSeconds = 60, prefix = 'api' } = {}) => wrap(async (req, res, next) => {
-  const identity = `${prefix}:${req.ip}`;
+  let who = req.ip;
+  try { who = 'user:' + jwt.verify((req.headers.authorization || '').slice(7), jwtSecret).id; } catch {}
+  const identity = `${prefix}:${who}`;
   const key = `rate:${identity}:${Math.floor(Date.now() / (windowSeconds * 1000))}`;
   const count = await redis.incr(key);
   if (count === 1) await redis.expire(key, windowSeconds + 2);
@@ -49,14 +52,12 @@ const rateLimit = ({ limit = 120, windowSeconds = 60, prefix = 'api' } = {}) => 
   next();
 });
 app.use(rateLimit({ limit: Number(process.env.RATE_LIMIT_MAX || 180), windowSeconds: 60, prefix: 'general' }));
-app.use(['/register', '/login'], rateLimit({ limit: 10, windowSeconds: 60, prefix: 'auth' }));
+app.use(['/register', '/login'], (req, res, next) => { delete req.headers.authorization; next(); }, rateLimit({ limit: 10, windowSeconds: 60, prefix: 'auth' }));
 
 const requireAdmission = wrap(async (req, res, next) => {
   if (!QUEUE_REQUIRED) return next();
-  const ticket = req.headers['x-queue-token'];
-  if (!ticket) return res.status(429).json({ error: 'Join the waiting room first', code: 'QUEUE_REQUIRED' });
-  const active = await redis.get(`queue:active:${ticket}`);
-  if (!active) return res.status(429).json({ error: 'Waiting-room pass expired. Rejoin the queue.', code: 'QUEUE_EXPIRED' });
+  if (!(await redis.exists(`queue:active:${req.userId}`)))
+    return res.status(429).json({ error: 'Join the waiting room first', code: 'QUEUE_REQUIRED' });
   next();
 });
 
@@ -101,30 +102,52 @@ app.get('/events/:id/seats', wrap(async (req, res) => {
 }));
 
 // Waiting room: Redis sorted sets preserve FIFO order; admission passes expire automatically.
-app.post('/queue/join', wrap(async (req, res) => {
-  const ticket = crypto.randomUUID();
-  await redis.zAdd('queue:waiting', [{ score: Date.now(), value: ticket }]);
-  res.status(202).json({ ticket, message: 'You are in the waiting room' });
+app.post('/queue/join', auth, wrap(async (req, res) => {
+  const id = String(req.userId);
+  if (!(await redis.exists(`queue:active:${id}`)))
+    await redis.zAdd('queue:waiting', [{ score: Date.now(), value: id }], { NX: true });
+  res.status(202).json({ message: 'You are in the waiting room' });
 }));
 
-app.get('/queue/status/:ticket', wrap(async (req, res) => {
-  const ticket = req.params.ticket;
-  const activeTtl = await redis.ttl(`queue:active:${ticket}`);
-  if (activeTtl > 0) return res.json({ status: 'ADMITTED', queueToken: ticket, expiresIn: activeTtl });
-  const position = await redis.zRank('queue:waiting', ticket);
-  if (position === null) return res.status(404).json({ status: 'EXPIRED_OR_UNKNOWN' });
+app.get('/queue/status', auth, wrap(async (req, res) => {
+  const id = String(req.userId);
+  const activeTtl = await redis.ttl(`queue:active:${id}`);
+  if (activeTtl > 0) return res.json({ status: 'ADMITTED', expiresIn: activeTtl });
+  const position = await redis.zRank('queue:waiting', id);
+  if (position === null) return res.status(404).json({ error: 'Not in the queue. Join again.' });
   res.json({ status: 'WAITING', position: position + 1 });
 }));
 
 app.post('/seats/:id/hold', auth, requireAdmission, wrap(async (req, res) => {
   const seatId = Number(req.params.id);
   if (!Number.isInteger(seatId) || seatId < 1) return res.status(400).json({ error: 'Invalid seat id' });
-  const { rows } = await pool.query(
-    `UPDATE seats SET status='HELD',held_by=$1,hold_until=now()+make_interval(secs=>$2)
-     WHERE id=$3 AND (status='AVAILABLE' OR (status='HELD' AND hold_until <= now()))
-     RETURNING id,hold_until`, [req.userId, HOLD_SECONDS, seatId]);
-  if (!rows[0]) return res.status(409).json({ error: 'Seat not available' });
-  res.json({ ...rows[0], holdSeconds: HOLD_SECONDS });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1)', [req.userId]);
+    const mine = await client.query(
+      `SELECT count(*)::int AS n FROM seats s
+       WHERE s.event_id = (SELECT event_id FROM seats WHERE id=$2)
+         AND ((s.status='HELD' AND s.held_by=$1 AND s.hold_until > now())
+           OR (s.status='BOOKED' AND EXISTS (SELECT 1 FROM bookings b WHERE b.seat_id=s.id AND b.user_id=$1)))`,
+      [req.userId, seatId]);
+    if (mine.rows[0].n >= MAX_SEATS) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: `Limit is ${MAX_SEATS} seats per person` });
+    }
+    const { rows } = await client.query(
+      `UPDATE seats SET status='HELD',held_by=$1,hold_until=now()+make_interval(secs=>$2)
+       WHERE id=$3 AND (status='AVAILABLE' OR (status='HELD' AND hold_until <= now()))
+       RETURNING id,hold_until`, [req.userId, HOLD_SECONDS, seatId]);
+    await client.query('COMMIT');
+    if (!rows[0]) return res.status(409).json({ error: 'Seat not available' });
+    res.json({ ...rows[0], holdSeconds: HOLD_SECONDS });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }));
 
 // Mock payment: set {simulateFailure:true} to test a declined payment.
@@ -247,6 +270,7 @@ const queueTimer = setInterval(() => processQueue().catch(err => console.error('
 app.use((err, req, res, next) => {
   console.error(err);
   if (res.headersSent) return next(err);
+  if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: 'Bad request' });
   res.status(500).json({ error: 'Server error' });
 });
 

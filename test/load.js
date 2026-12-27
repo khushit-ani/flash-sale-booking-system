@@ -1,6 +1,8 @@
-// 500 users compete for 50 seats. Start the app first; QUEUE_REQUIRED must be false for this test.
+// 500 users compete for 50 seats. Start the app first; Works with default settings.
 import assert from 'node:assert/strict';
 import { pool } from '../src/db.js';
+import { redis, connectRedis } from '../src/redis.js';
+await connectRedis();
 import jwt from 'jsonwebtoken';
 const URL = process.env.TEST_URL || 'http://localhost:3000';
 const run = Date.now();
@@ -17,6 +19,8 @@ try {
     [emails, 'load-test-not-used-for-login']);
   const secret = process.env.JWT_SECRET || 'local-development-secret-change-me';
   const users = created.rows.map(row => ({ Authorization: `Bearer ${jwt.sign({ id: row.id }, secret, { expiresIn: '2h' })}` }));
+  // Admit test users directly so the waiting room does not slow the concurrency test.
+  await Promise.all(created.rows.map(r => redis.set(`queue:active:${r.id}`, '1', { EX: 120 })));
   const start = performance.now();
   const holds = await Promise.all(users.map(async (user, i) => {
     const seat = seats[i % 50].id;
@@ -39,4 +43,4 @@ try {
   const count = await pool.query('SELECT count(*)::int AS n FROM bookings b JOIN seats s ON s.id=b.seat_id WHERE s.event_id=$1', [event]);
   assert.equal(count.rows[0].n, 50);
   console.log('PASS: 500 users, 50 seats, 50 bookings, 0 double bookings; concurrent retries are idempotent.');
-} finally { await pool.end(); }
+} finally { await pool.end(); await redis.quit(); }
