@@ -50,13 +50,22 @@ async function pollQueue() {
 $('joinQueue').onclick = joinQueue;
 
 async function showSeats() { show('bookingPanel'); await refreshSeats(); }
+function selectSeat(seat) {
+  if (selectedSeat !== seat.id) payKey = null;
+  selectedSeat = seat.id; holdUntil = new Date(seat.hold_until).getTime();
+  $('selectedLabel').textContent = seat.label; $('payButton').disabled = false;
+  if (holdTimer) clearInterval(holdTimer);
+  holdTimer = setInterval(updateClock, 1000); updateClock();
+}
 async function refreshSeats() {
   try {
     const seats = await api(`/events/${eventId}/seats`);
+    const holds = await api(`/events/${eventId}/my-holds`);
+    if (!selectedSeat && holds.length) selectSeat(holds[0]);
     $('seats').innerHTML = '';
     seats.forEach(seat => {
-      const b = document.createElement('button'); b.className = `seat ${seat.status}${selectedSeat === seat.id ? ' mine' : ''}`; b.textContent = seat.label; b.title = `${seat.label}: ${seat.status}`; b.disabled = seat.status !== 'AVAILABLE' && selectedSeat !== seat.id;
-      b.onclick = () => holdSeat(seat.id, seat.label); $('seats').appendChild(b);
+      const own = holds.find(h => h.id === seat.id); const b = document.createElement('button'); b.className = `seat ${seat.status}${selectedSeat === seat.id ? ' mine' : ''}`; b.textContent = seat.label; b.title = `${seat.label}: ${seat.status}`; b.disabled = seat.status !== 'AVAILABLE' && !own && selectedSeat !== seat.id;
+      b.onclick = () => { if (own) { selectSeat(own); refreshSeats(); } else holdSeat(seat.id, seat.label); }; $('seats').appendChild(b);
     });
   } catch (err) { notice(err.message); }
 }

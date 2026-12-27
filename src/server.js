@@ -101,6 +101,17 @@ app.get('/events/:id/seats', wrap(async (req, res) => {
   res.json(rows);
 }));
 
+// The logged-in user's active holds, so the page can restore them after a reload or login.
+app.get('/events/:id/my-holds', auth, wrap(async (req, res) => {
+  const eventId = Number(req.params.id);
+  if (!Number.isInteger(eventId) || eventId < 1) return res.status(400).json({ error: 'Invalid event id' });
+  const { rows } = await pool.query(
+    `SELECT id,label,hold_until FROM seats
+     WHERE event_id=$1 AND held_by=$2 AND status='HELD' AND hold_until > now()
+     ORDER BY hold_until`, [eventId, req.userId]);
+  res.json(rows);
+}));
+
 // Waiting room: Redis sorted sets preserve FIFO order; admission passes expire automatically.
 app.post('/queue/join', auth, wrap(async (req, res) => {
   const id = String(req.userId);
