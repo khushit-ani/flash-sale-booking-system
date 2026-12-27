@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FestPass — Seat Booking</title><link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header><a class="brand" href="/">FestPass<span>.</span></a><span class="tag">COLLEGE FEST · LIVE BOOKING</span><button id="logout" class="ghost hidden">Log out</button></header>
+  <main>
+    <section class="hero"><div><p class="eyebrow">ONE NIGHT. LIMITED SEATS.</p><h1>Your seat.<br><em>Your night.</em></h1><p class="muted">Choose a seat, hold it for five minutes and confirm with a mock payment.</p></div><div class="event-card"><span class="pill">NOW BOOKING</span><h2 id="eventName">College Fest Night</h2><p>Limited capacity · First come, first served</p><strong>₹99 <small>/ seat (mock)</small></strong></div></section>
+
+    <section id="authPanel" class="panel auth-panel"><div><p class="eyebrow">GET STARTED</p><h2>Sign in to book</h2><p class="muted">Create an account or log in to continue.</p></div><form id="authForm"><label>Email<input id="email" type="email" required placeholder="you@example.com"></label><label>Password<input id="password" type="password" minlength="8" required placeholder="At least 8 characters"></label><div class="row"><button id="authSubmit" class="primary">Create account</button><button id="toggleAuth" type="button" class="text-button">I already have an account</button></div></form></section>
+
+    <section id="queuePanel" class="panel hidden"><p class="eyebrow">WAITING ROOM</p><h2 id="queueTitle">You're in the queue</h2><p id="queueMessage" class="muted">We're saving your place. This page will update automatically.</p><div class="queue-track"><span id="queueBar"></span></div><button id="joinQueue" class="primary hidden">Join waiting room</button></section>
+
+    <section id="bookingPanel" class="panel hidden"><div class="section-heading"><div><p class="eyebrow">SELECT YOUR SPOT</p><h2>Choose your seat</h2></div><button id="refreshSeats" class="ghost">Refresh seats ↻</button></div>
+      <div class="legend"><span><i class="available"></i> Available</span><span><i class="held"></i> Held</span><span><i class="booked"></i> Booked</span><span><i class="selected"></i> Your selection</span></div>
+      <div class="stage">STAGE</div><div id="seats" class="seats"></div>
+      <div class="checkout"><div><span class="muted">Selected seat</span><strong id="selectedLabel">None</strong><small id="holdClock"></small></div><button id="payButton" class="primary" disabled>Pay ₹99 & confirm</button></div>
+      <div id="notice" class="notice" role="status"></div>
+    </section>
+    <section id="confirmation" class="panel hidden"><div class="success-mark">✓</div><p class="eyebrow">YOU'RE IN</p><h2>Booking confirmed!</h2><p id="confirmationText" class="muted"></p><button id="bookAnother" class="primary">Back to seats</button></section>
+  </main>
+  <footer>Demo project · Payments are simulated · Never enter real card details</footer>
+  <script src="/app.js" defer></script>
+</body></html>
